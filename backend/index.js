@@ -58,7 +58,115 @@ testConnection().then(connected => {
 });
 
 const genAI = new GoogleGenerativeAI(process.env.GEMINI_API_KEY);
-const model = genAI.getGenerativeModel({ model: 'gemini-2.0-flash-exp' }); // Using gemini-2.5-pro as requested
+const model = genAI.getGenerativeModel({ model: 'gemini-2.0-flash-exp' }); // Using gemini-2.0-flash-exp as requested
+
+// ====================================
+// AI AGENT SYSTEM INITIALIZATION
+// ====================================
+
+// Initialize AI Agent System (only if all required configs are present)
+let aiAgentSystem = null;
+let blockchainListener = null;
+let databaseListener = null;
+
+if (process.env.AI_AGENT_PRIVATE_KEY &&
+    process.env.AI_AGENT_ENABLED === 'true' &&
+    process.env.GEMINI_API_KEY) {
+
+  console.log('🤖 Initializing AI Agent System...');
+
+  try {
+    // Dynamic imports for AI agents (only load if enabled)
+    const { AIAgentWallet } = require('./agents/wallet');
+    const { InvoiceProcessorAgent } = require('./agents/invoice');
+    const { BlockchainEventListener, DatabaseEventListener } = require('./agents/events');
+
+    // Initialize AI wallet with private key
+    const aiWallet = new AIAgentWallet(
+      process.env.AI_AGENT_PRIVATE_KEY,
+      process.env.ETH_RPC_URL || 'https://mainnet.infura.io/v3/demo'
+    );
+
+    console.log(`💰 AI Agent Wallet initialized: ${aiWallet.getAddress()}`);
+
+    // Initialize AI agents
+    const invoiceAgent = new InvoiceProcessorAgent(aiWallet, process.env.GEMINI_API_KEY);
+
+    // Initialize event listeners
+    const contractAddresses = {
+      invoiceToken: process.env.INVOICE_TOKEN_ADDRESS,
+      invoicePool: process.env.INVOICE_POOL_ADDRESS,
+      oracleGateway: process.env.ORACLE_GATEWAY_ADDRESS
+    };
+
+    blockchainListener = new BlockchainEventListener(aiWallet, contractAddresses);
+    databaseListener = new DatabaseEventListener();
+
+    // Register agent event handlers
+    const agentNotifier = async (eventType, eventData) => {
+      try {
+        switch (eventType) {
+          case 'invoice_uploaded':
+          case 'risk_assessment_requested':
+          case 'manual_review_completed':
+            const partialState = await invoiceAgent.handleEvent(eventType, eventData);
+            if (partialState.invoiceId) {
+              // Trigger full invoice processing workflow
+              setImmediate(async () => {
+                try {
+                  const state = {
+                    invoiceId: partialState.invoiceId,
+                    status: 'analyzing',
+                    invoiceData: partialState.invoiceData,
+                    errors: partialState.errors || [],
+                    metadata: partialState.metadata || {}
+                  };
+                  await invoiceAgent.process(state);
+                } catch (error) {
+                  console.error('Invoice processing workflow error:', error);
+                }
+              });
+            }
+            break;
+
+          default:
+            console.log(`📢 AI Agent received event: ${eventType}`);
+        }
+      } catch (error) {
+        console.error(`AI Agent event handling error for ${eventType}:`, error);
+      }
+    };
+
+    blockchainListener.registerAgentNotifier(agentNotifier);
+    databaseListener.registerAgentNotifier(agentNotifier);
+
+    // Start event listeners
+    blockchainListener.startListening();
+    databaseListener.startListening();
+
+    aiAgentSystem = {
+      wallet: aiWallet,
+      agents: {
+        invoice: invoiceAgent
+      },
+      listeners: {
+        blockchain: blockchainListener,
+        database: databaseListener
+      }
+    };
+
+    console.log('✅ AI Agent System fully initialized and operational! 🚀');
+
+  } catch (error) {
+    console.error('❌ AI Agent System initialization failed:', error);
+    console.log('   Continuing without AI agents - using traditional processing');
+  }
+
+} else {
+  console.log('⚠️  AI Agent System not configured - missing required environment variables');
+  console.log('   Required: AI_AGENT_PRIVATE_KEY, AI_AGENT_ENABLED=true, GEMINI_API_KEY');
+  console.log('   Using traditional processing workflow');
+}
 
 // Health check endpoint
 app.get('/health', (req, res) => {
@@ -393,10 +501,27 @@ app.post('/api/invoices/upload', [
       await invoice.updateAttachments(files);
     }
 
+    // Notify AI agents of new invoice if system is active
+    if (aiAgentSystem && databaseListener) {
+      try {
+        // Trigger database event for AI agent
+        databaseListener.notifyAgents('invoice_uploaded', {
+          invoiceId: invoice.id,
+          sellerId: invoice.sellerId,
+          amount: invoice.amount,
+          timestamp: new Date().toISOString()
+        });
+      } catch (error) {
+        console.error('AI Agent notification failed:', error);
+        // Don't fail the upload if AI notification fails
+      }
+    }
+
     res.json({
       success: true,
       invoice: invoice.toJSON(),
-      message: 'Invoice uploaded successfully. Risk assessment in progress.'
+      message: 'Invoice uploaded successfully' + (aiAgentSystem ? '. AI processing initiated.' : '. Risk assessment in progress.'),
+      aiProcessing: !!aiAgentSystem
     });
 
   } catch (error) {
@@ -677,6 +802,166 @@ app.get('/api/analytics/business', async (req, res) => {
       message: error.message
     });
   }
+});
+
+// ====================================
+// AI AGENT MONITORING & CONTROL
+// ====================================
+
+// AI Agent Status Endpoint
+app.get('/api/ai/status', (req, res) => {
+  if (!aiAgentSystem) {
+    return res.json({
+      enabled: false,
+      status: 'not_configured',
+      message: 'AI Agent System not configured or disabled'
+    });
+  }
+
+  const wallet = aiAgentSystem.wallet;
+  const agents = aiAgentSystem.agents;
+
+  res.json({
+    enabled: true,
+    status: 'operational',
+    wallet: {
+      address: wallet.getAddress(),
+      totalValue: wallet.getTotalPortfolioValue ? wallet.getTotalPortfolioValue() : 0,
+      emergencyMode: wallet.isEmergencyMode(),
+      circuitBreakers: wallet.getCircuitBreakerStatus ? wallet.getCircuitBreakerStatus() : []
+    },
+    agents: {
+      invoiceProcessor: {
+        status: agents.invoice.getStatus(),
+        performance: agents.invoice.getPerformance(),
+        health: agents.invoice.getHealth()
+      }
+    },
+    listeners: {
+      blockchain: blockchainListener?.getStatus(),
+      database: databaseListener?.getStatus()
+    },
+    timestamp: new Date().toISOString()
+  });
+});
+
+// AI Agent Emergency Controls
+app.post('/api/ai/emergency-stop', (req, res) => {
+  if (!aiAgentSystem) {
+    return res.status(400).json({ error: 'AI Agent System not active' });
+  }
+
+  try {
+    // Stop all agents
+    Object.values(aiAgentSystem.agents).forEach(agent => {
+      agent.emergencyPause();
+    });
+
+    // Activate wallet emergency mode
+    aiAgentSystem.wallet.activateEmergencyMode();
+
+    // Stop event listeners
+    blockchainListener?.stopListening();
+    databaseListener?.stopListening();
+
+    console.log('🚨 AI AGENT EMERGENCY STOP ACTIVATED');
+
+    res.json({
+      success: true,
+      message: 'AI Agent emergency stop activated',
+      timestamp: new Date().toISOString()
+    });
+  } catch (error) {
+    console.error('Emergency stop error:', error);
+    res.status(500).json({
+      error: 'Emergency stop failed',
+      message: error.message
+    });
+  }
+});
+
+// Resume AI Agent Operations
+app.post('/api/ai/resume', (req, res) => {
+  if (!aiAgentSystem) {
+    return res.status(400).json({ error: 'AI Agent System not active' });
+  }
+
+  try {
+    // Resume all agents
+    Object.values(aiAgentSystem.agents).forEach(agent => {
+      agent.resume();
+    });
+
+    // Deactivate wallet emergency mode
+    aiAgentSystem.wallet.deactivateEmergencyMode();
+
+    // Restart event listeners
+    blockchainListener?.startListening();
+    databaseListener?.startListening();
+
+    console.log('✅ AI AGENT OPERATIONS RESUMED');
+
+    res.json({
+      success: true,
+      message: 'AI Agent operations resumed',
+      timestamp: new Date().toISOString()
+    });
+  } catch (error) {
+    console.error('Resume error:', error);
+    res.status(500).json({
+      error: 'Resume failed',
+      message: error.message
+    });
+  }
+});
+
+// AI Agent Portfolio Status
+app.get('/api/ai/portfolio', async (req, res) => {
+  if (!aiAgentSystem) {
+    return res.status(400).json({ error: 'AI Agent System not active' });
+  }
+
+  try {
+    const portfolio = await aiAgentSystem.wallet.getPortfolio();
+
+    res.json({
+      success: true,
+      portfolio,
+      totalValue: await aiAgentSystem.wallet.getTotalValue(),
+      timestamp: new Date().toISOString()
+    });
+  } catch (error) {
+    console.error('Portfolio fetch error:', error);
+    res.status(500).json({
+      error: 'Portfolio fetch failed',
+      message: error.message
+    });
+  }
+});
+
+// AI Agent Performance Analytics
+app.get('/api/ai/performance', (req, res) => {
+  if (!aiAgentSystem) {
+    return res.status(400).json({ error: 'AI Agent System not active' });
+  }
+
+  const performance = {
+    agents: Object.entries(aiAgentSystem.agents).reduce((acc, [name, agent]) => {
+      acc[name] = agent.getPerformance();
+      return acc;
+    }, {}),
+    system: {
+      uptime: process.uptime(),
+      memoryUsage: process.memoryUsage(),
+      eventListenersActive: !!(blockchainListener && databaseListener)
+    }
+  };
+
+  res.json({
+    success: true,
+    performance,
+    timestamp: new Date().toISOString()
+  });
 });
 
 // Error handling middleware
