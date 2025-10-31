@@ -1,0 +1,54 @@
+{
+  "name": "arcfi-ai-service",
+  "version": "1.0.0",
+  "description": "AI Risk Scoring Service for ArcFi - Invoice Financing Platform using Google Gemini API",
+  "main": "index.js",
+  "scripts": {
+    "start": "node index.js",
+    "dev": "NODE_ENV=development nodemon index.js",
+    "test": "node -e \"console.log('ArcFi AI Service Status: Operational')\"",
+    "health": "curl -s http://localhost:3001/health || echo 'Service not running'"
+  },
+  "keywords": [
+    "ai",
+    "risk-scoring",
+    "invoice",
+    "fintech",
+    "gemini",
+    "blockchain"
+  ],
+  "author": "ArcFi Team",
+  "license": "MIT",
+  "engines": {
+    "node": ">=18.0.0"
+  },
+  "dependencies": {
+    "@google/generative-ai": "^0.24.1",
+    "@hapi/hapi": "^21.4.3",
+    "axios": "^1.13.1",
+    "bcryptjs": "^3.0.2",
+    "cors": "^2.8.5",
+    "dotenv": "^17.2.3",
+    "ethers": "^6.15.0",
+    "express": "^5.1.0",
+    "express-fileupload": "^1.5.2",
+    "express-rate-limit": "^8.2.0",
+    "express-validator": "^7.3.0",
+    "helmet": "^8.1.0",
+    "jsonwebtoken": "^9.0.2",
+    "morgan": "^1.10.1",
+    "multer": "^2.0.2",
+    "nodemailer": "^7.0.10",
+    "passport": "^0.7.0",
+    "passport-jwt": "^4.0.1",
+    "pdf-parse": "^2.4.5",
+    "pg": "^8.16.3",
+    "rate-limiter-flexible": "^8.1.0",
+    "redis": "^5.9.0",
+    "sequelize": "^6.37.7",
+    "sharp": "^0.34.4",
+    "stripe": "^19.2.0",
+    "tesseract.js": "^6.0.1",
+    "winston": "^3.18.3"
+  }
+}

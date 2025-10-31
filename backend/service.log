@@ -1,0 +1,10 @@
+
+> arcfi-ai-service@1.0.0 start
+> node index.js
+
+[dotenv@17.2.3] injecting env (6) from ../.env -- tip: 📡 add observability to secrets: https://dotenvx.com/ops
+🚀 ArcFi AI Risk Scoring Service
+📍 Running on port 3001
+🤖 Using Gemini 2.0 Flash model
+🔑 Gemini API configured: Yes
+🌐 Health check: http://localhost:3001/health
